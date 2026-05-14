@@ -1,8 +1,3 @@
-# =========================================================
-# MUSIC RECOMMENDATION SYSTEM
-# ADVANCED HIGH-SILHOUETTE MODEL
-# UMAP + DBSCAN VERSION
-# =========================================================
 
 import os
 import warnings
@@ -24,15 +19,9 @@ import umap.umap_ as umap
 
 warnings.filterwarnings("ignore")
 
-# =========================================================
-# FLASK APP
-# =========================================================
 
 app = Flask(__name__)
 
-# =========================================================
-# CREATE OUTPUT FOLDER
-# =========================================================
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -45,10 +34,6 @@ print("OUTPUT FOLDER CREATED")
 print(OUTPUT_DIR)
 print("=" * 60)
 
-# =========================================================
-# LOAD DATASET
-# =========================================================
-
 DATASET_PATH = "songs_clustered.csv"
 
 df = pd.read_csv(DATASET_PATH)
@@ -57,15 +42,7 @@ print("Dataset Loaded Successfully!")
 
 print(df.columns.tolist())
 
-# =========================================================
-# LOWERCASE SONG NAMES
-# =========================================================
-
 df["song_lower"] = df["song_name"].astype(str).str.lower()
-
-# =========================================================
-# FEATURE SELECTION
-# =========================================================
 
 features_cols = [
     'mfcc_1',
@@ -80,9 +57,6 @@ features_cols = [
     'spectral_flatness'
 ]
 
-# =========================================================
-# HANDLE MISSING VALUES
-# =========================================================
 
 existing_features = [
     col for col in features_cols
@@ -93,9 +67,6 @@ df[existing_features] = df[existing_features].fillna(
     df[existing_features].median()
 )
 
-# =========================================================
-# STANDARDIZATION
-# =========================================================
 
 X = df[existing_features]
 
@@ -105,9 +76,6 @@ X_scaled = scaler.fit_transform(X)
 
 print("Data Standardized Successfully!")
 
-# =========================================================
-# REMOVE OUTLIERS
-# =========================================================
 
 z_scores = np.abs(stats.zscore(X_scaled))
 
@@ -119,9 +87,6 @@ df = df[filtered_entries]
 
 print("Outliers Removed Successfully!")
 
-# =========================================================
-# UMAP DIMENSIONALITY REDUCTION
-# =========================================================
 
 umap_model = umap.UMAP(
     n_neighbors=15,
@@ -134,9 +99,6 @@ X_umap = umap_model.fit_transform(X_scaled)
 
 print("UMAP Applied Successfully!")
 
-# =========================================================
-# DBSCAN CLUSTERING
-# =========================================================
 
 dbscan = DBSCAN(
     eps=0.7,
@@ -149,9 +111,6 @@ df["cluster"] = labels
 
 print("DBSCAN Clustering Completed!")
 
-# =========================================================
-# REMOVE NOISE POINTS
-# =========================================================
 
 valid_mask = df["cluster"] != -1
 
@@ -163,9 +122,6 @@ labels = labels[valid_mask]
 
 print(f"Remaining Songs After Noise Removal: {len(df)}")
 
-# =========================================================
-# SILHOUETTE SCORE
-# =========================================================
 
 score = silhouette_score(
     X_umap,
@@ -178,9 +134,6 @@ print(f"SILHOUETTE SCORE : {score:.4f}")
 
 print("=" * 60)
 
-# =========================================================
-# SAVE CLUSTERED DATASET
-# =========================================================
 
 output_csv = os.path.join(
     OUTPUT_DIR,
@@ -191,10 +144,6 @@ df.to_csv(output_csv, index=False)
 
 print(f"DATASET SAVED: {output_csv}")
 
-# =========================================================
-# VISUALIZATION 1
-# CLUSTER DISTRIBUTION
-# =========================================================
 
 plt.figure(figsize=(10, 5))
 
@@ -212,11 +161,6 @@ plt.savefig(cluster_path)
 plt.close()
 
 print(f"IMAGE SAVED: {cluster_path}")
-
-# =========================================================
-# VISUALIZATION 2
-# UMAP CLUSTER VISUALIZATION
-# =========================================================
 
 plt.figure(figsize=(10, 6))
 
@@ -246,11 +190,6 @@ plt.close()
 
 print(f"IMAGE SAVED: {umap_path}")
 
-# =========================================================
-# VISUALIZATION 3
-# TEMPO VS CHROMA
-# =========================================================
-
 if 'tempo' in df.columns and 'chroma' in df.columns:
 
     plt.figure(figsize=(10, 6))
@@ -276,11 +215,6 @@ if 'tempo' in df.columns and 'chroma' in df.columns:
 
     print(f"IMAGE SAVED: {tempo_path}")
 
-# =========================================================
-# VISUALIZATION 4
-# FEATURE CORRELATION HEATMAP
-# =========================================================
-
 plt.figure(figsize=(12, 8))
 
 corr = df[existing_features].corr()
@@ -303,10 +237,6 @@ plt.close()
 
 print(f"IMAGE SAVED: {heatmap_path}")
 
-# =========================================================
-# VISUALIZATION 5
-# TEMPO DISTRIBUTION
-# =========================================================
 
 if 'tempo' in df.columns:
 
@@ -331,10 +261,6 @@ if 'tempo' in df.columns:
 
     print(f"IMAGE SAVED: {hist_path}")
 
-# =========================================================
-# VISUALIZATION 6
-# MFCC AUDIO FINGERPRINT
-# =========================================================
 
 mfcc_columns = [
     col for col in df.columns
@@ -366,10 +292,6 @@ if len(mfcc_columns) > 0:
 
     print(f"IMAGE SAVED: {mfcc_path}")
 
-# =========================================================
-# VISUALIZATION 7
-# FEATURE PAIRPLOT
-# =========================================================
 
 pairplot_cols = []
 
@@ -401,9 +323,6 @@ if len(pairplot_cols) >= 3:
 
     print(f"IMAGE SAVED: {pairplot_path}")
 
-# =========================================================
-# RECOMMEND FUNCTION
-# =========================================================
 
 def recommend(song_name, n_recommendations=10):
 
@@ -431,10 +350,6 @@ def recommend(song_name, n_recommendations=10):
         })
 
     return recommendations
-
-# =========================================================
-# HOME PAGE
-# =========================================================
 
 @app.route('/', methods=['GET', 'POST'])
 
@@ -466,10 +381,6 @@ def home():
         recommendations=recommendations,
         message=message
     )
-
-# =========================================================
-# RUN APP
-# =========================================================
 
 if __name__ == '__main__':
 
