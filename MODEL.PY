@@ -1,93 +1,79 @@
-
 import os
 import warnings
 import numpy as np
 import pandas as pd
+import librosa
+
+import matplotlib
+matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 import seaborn as sns
 
-from scipy import stats
-
 from flask import Flask, render_template, request
 
 from sklearn.preprocessing import StandardScaler
-from sklearn.metrics import silhouette_score
 from sklearn.cluster import DBSCAN
+from sklearn.neighbors import NearestCentroid
 
 import umap.umap_ as umap
+from scipy import stats
 
 warnings.filterwarnings("ignore")
 
-
 app = Flask(__name__)
 
-
+# ---------------- PATHS ----------------
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-
 OUTPUT_DIR = os.path.join(BASE_DIR, "OUTPUTS")
+UPLOAD_DIR = os.path.join(BASE_DIR, "uploads")
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
+os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 print("=" * 60)
-print("OUTPUT FOLDER CREATED")
+print("OUTPUT FOLDER READY")
 print(OUTPUT_DIR)
 print("=" * 60)
 
-DATASET_PATH = "songs_clustered.csv"
-
-df = pd.read_csv(DATASET_PATH)
+# ---------------- LOAD DATA ----------------
+df = pd.read_csv("songs_clustered.csv")
+df["song_lower"] = df["song_name"].astype(str).str.lower()
 
 print("Dataset Loaded Successfully!")
 
-print(df.columns.tolist())
-
-df["song_lower"] = df["song_name"].astype(str).str.lower()
-
+# ---------------- FEATURES ----------------
 features_cols = [
-    'mfcc_1',
-    'mfcc_2',
-    'mfcc_3',
-    'mfcc_4',
-    'mfcc_5',
-    'tempo',
-    'chroma',
-    'spectral_centroid',
-    'spectral_rolloff',
-    'spectral_flatness'
+    "mfcc_1","mfcc_2","mfcc_3","mfcc_4","mfcc_5",
+    "tempo",
+    "chroma",
+    "spectral_centroid",
+    "spectral_rolloff",
+    "spectral_flatness"
 ]
 
+existing_features = [c for c in features_cols if c in df.columns]
 
-existing_features = [
-    col for col in features_cols
-    if col in df.columns
-]
-
-df[existing_features] = df[existing_features].fillna(
-    df[existing_features].median()
-)
-
+df[existing_features] = df[existing_features].fillna(df[existing_features].median())
 
 X = df[existing_features]
 
+# ---------------- SCALE ----------------
 scaler = StandardScaler()
-
 X_scaled = scaler.fit_transform(X)
 
 print("Data Standardized Successfully!")
 
-
+# ---------------- OUTLIERS ----------------
 z_scores = np.abs(stats.zscore(X_scaled))
+mask = (z_scores < 3).all(axis=1)
 
-filtered_entries = (z_scores < 3).all(axis=1)
-
-X_scaled = X_scaled[filtered_entries]
-
-df = df[filtered_entries]
+X_scaled = X_scaled[mask]
+df = df[mask]
 
 print("Outliers Removed Successfully!")
 
-
+# ---------------- UMAP ----------------
 umap_model = umap.UMAP(
     n_neighbors=15,
     min_dist=0.1,
@@ -97,298 +83,146 @@ umap_model = umap.UMAP(
 
 X_umap = umap_model.fit_transform(X_scaled)
 
-print("UMAP Applied Successfully!")
+print("UMAP Completed!")
 
-
-dbscan = DBSCAN(
-    eps=0.7,
-    min_samples=8
-)
-
+# ---------------- DBSCAN ----------------
+dbscan = DBSCAN(eps=0.7, min_samples=8)
 labels = dbscan.fit_predict(X_umap)
 
 df["cluster"] = labels
 
-print("DBSCAN Clustering Completed!")
-
-
+# remove noise
 valid_mask = df["cluster"] != -1
-
 df = df[valid_mask]
-
+X_scaled = X_scaled[valid_mask]
 X_umap = X_umap[valid_mask]
 
-labels = labels[valid_mask]
+labels = df["cluster"].values
 
-print(f"Remaining Songs After Noise Removal: {len(df)}")
+print("DBSCAN Clustering Completed!")
 
+# ---------------- IMPORTANT FIX ----------------
+# DBSCAN has no predict → we build a surrogate classifier
+cluster_model = NearestCentroid()
+cluster_model.fit(X_scaled, df["cluster"])
 
-score = silhouette_score(
-    X_umap,
-    labels
-)
+print("Cluster mapping model ready!")
 
-print("\n" + "=" * 60)
+# ---------------- AUDIO FEATURE EXTRACTION ----------------
+def extract_features(file_path):
 
-print(f"SILHOUETTE SCORE : {score:.4f}")
+    y, sr = librosa.load(file_path, duration=10, mono=True)
 
-print("=" * 60)
+    if y is None or len(y) == 0:
+        return None
 
+    mfcc = librosa.feature.mfcc(y=y, sr=sr, n_mfcc=5)
+    mfcc_mean = np.mean(mfcc, axis=1)
 
-output_csv = os.path.join(
-    OUTPUT_DIR,
-    "songs_clustered_output.csv"
-)
+    tempo = librosa.beat.beat_track(y=y, sr=sr)[0]
+    tempo = float(np.atleast_1d(tempo)[0])
 
-df.to_csv(output_csv, index=False)
+    chroma = np.mean(librosa.feature.chroma_stft(y=y, sr=sr))
+    spectral_centroid = np.mean(librosa.feature.spectral_centroid(y=y, sr=sr))
+    spectral_rolloff = np.mean(librosa.feature.spectral_rolloff(y=y, sr=sr))
+    spectral_flatness = np.mean(librosa.feature.spectral_flatness(y=y))
 
-print(f"DATASET SAVED: {output_csv}")
+    return np.hstack([
+        mfcc_mean,
+        tempo,
+        chroma,
+        spectral_centroid,
+        spectral_rolloff,
+        spectral_flatness
+    ]).reshape(1, -1)
 
+# ---------------- RECOMMENDER ----------------
+def recommend_from_cluster(cluster, exclude=None, n=10):
 
-plt.figure(figsize=(10, 5))
+    data = df[df["cluster"] == cluster]
 
-sns.countplot(x=df['cluster'])
+    if exclude:
+        data = data[data["song_lower"] != exclude.lower()]
 
-plt.title("Cluster Distribution")
+    if data.empty:
+        return []
 
-cluster_path = os.path.join(
-    OUTPUT_DIR,
-    "cluster_distribution.png"
-)
+    data = data.sample(n=min(n, len(data)))
 
-plt.savefig(cluster_path)
+    return [{"name": r} for r in data["song_name"].values]
 
-plt.close()
-
-print(f"IMAGE SAVED: {cluster_path}")
-
-plt.figure(figsize=(10, 6))
-
-scatter = plt.scatter(
-    X_umap[:, 0],
-    X_umap[:, 1],
-    c=labels,
-    cmap='viridis'
-)
-
-plt.title("UMAP + DBSCAN Song Clusters")
-
-plt.xlabel("UMAP 1")
-
-plt.ylabel("UMAP 2")
-
-plt.colorbar(scatter)
-
-umap_path = os.path.join(
-    OUTPUT_DIR,
-    "umap_dbscan_clusters.png"
-)
-
-plt.savefig(umap_path)
-
-plt.close()
-
-print(f"IMAGE SAVED: {umap_path}")
-
-if 'tempo' in df.columns and 'chroma' in df.columns:
-
-    plt.figure(figsize=(10, 6))
-
-    sns.scatterplot(
-        data=df,
-        x='tempo',
-        y='chroma',
-        hue='cluster',
-        palette='viridis'
-    )
-
-    plt.title("Tempo vs Chroma")
-
-    tempo_path = os.path.join(
-        OUTPUT_DIR,
-        "tempo_vs_chroma.png"
-    )
-
-    plt.savefig(tempo_path)
-
-    plt.close()
-
-    print(f"IMAGE SAVED: {tempo_path}")
-
-plt.figure(figsize=(12, 8))
-
-corr = df[existing_features].corr()
-
-sns.heatmap(
-    corr,
-    cmap='coolwarm'
-)
-
-plt.title("Feature Correlation Heatmap")
-
-heatmap_path = os.path.join(
-    OUTPUT_DIR,
-    "feature_correlation_heatmap.png"
-)
-
-plt.savefig(heatmap_path)
-
-plt.close()
-
-print(f"IMAGE SAVED: {heatmap_path}")
-
-
-if 'tempo' in df.columns:
-
-    plt.figure(figsize=(10, 5))
-
-    sns.histplot(
-        df["tempo"],
-        bins=30,
-        kde=True
-    )
-
-    plt.title("Tempo Distribution")
-
-    hist_path = os.path.join(
-        OUTPUT_DIR,
-        "tempo_distribution.png"
-    )
-
-    plt.savefig(hist_path)
-
-    plt.close()
-
-    print(f"IMAGE SAVED: {hist_path}")
-
-
-mfcc_columns = [
-    col for col in df.columns
-    if "mfcc_" in col
-]
-
-if len(mfcc_columns) > 0:
-
-    sample_song = df.iloc[0]
-
-    mfcc_values = sample_song[mfcc_columns].values
-
-    plt.figure(figsize=(12, 5))
-
-    plt.plot(mfcc_columns, mfcc_values)
-
-    plt.title("MFCC Audio Fingerprint")
-
-    plt.xticks(rotation=45)
-
-    mfcc_path = os.path.join(
-        OUTPUT_DIR,
-        "mfcc_audio_fingerprint.png"
-    )
-
-    plt.savefig(mfcc_path)
-
-    plt.close()
-
-    print(f"IMAGE SAVED: {mfcc_path}")
-
-
-pairplot_cols = []
-
-for col in [
-    "tempo",
-    "chroma",
-    "spectral_rolloff",
-    "spectral_centroid",
-    "cluster"
-]:
-    if col in df.columns:
-        pairplot_cols.append(col)
-
-if len(pairplot_cols) >= 3:
-
-    pairplot = sns.pairplot(
-        df[pairplot_cols],
-        hue="cluster"
-    )
-
-    pairplot_path = os.path.join(
-        OUTPUT_DIR,
-        "feature_pairplot.png"
-    )
-
-    pairplot.savefig(pairplot_path)
-
-    plt.close()
-
-    print(f"IMAGE SAVED: {pairplot_path}")
-
-
-def recommend(song_name, n_recommendations=10):
+# ---------------- DATASET FLOW ----------------
+def recommend_dataset(song_name):
 
     song_name = song_name.lower().strip()
 
     if song_name not in df["song_lower"].values:
+        return None, []
 
-        return []
+    cluster = df[df["song_lower"] == song_name]["cluster"].values[0]
 
-    cluster = df[
-        df["song_lower"] == song_name
-    ]["cluster"].values[0]
+    recs = recommend_from_cluster(cluster, exclude=song_name)
 
-    rec_df = df[
-        (df["cluster"] == cluster) &
-        (df["song_lower"] != song_name)
-    ][["song_name"]].head(n_recommendations)
+    return song_name, recs
 
-    recommendations = []
+# ---------------- UPLOAD FLOW ----------------
+def recommend_uploaded(file_path):
 
-    for _, row in rec_df.iterrows():
+    feat = extract_features(file_path)
 
-        recommendations.append({
-            "name": row["song_name"]
-        })
+    if feat is None:
+        return None, []
 
-    return recommendations
+    feat_scaled = scaler.transform(feat)
 
-@app.route('/', methods=['GET', 'POST'])
+    cluster = cluster_model.predict(feat_scaled)[0]
 
+    recs = recommend_from_cluster(cluster)
+
+    return "Uploaded Song", recs
+
+# ---------------- FLASK ----------------
+@app.route("/", methods=["GET", "POST"])
 def home():
 
     recommendations = []
-
     message = ""
 
-    if request.method == 'POST':
+    if request.method == "POST":
 
-        song_name = request.form['song'].lower().strip()
+        song = request.form.get("song")
+        file = request.files.get("file")
 
-        if song_name in df['song_lower'].values:
+        # 🎤 UPLOAD FLOW
+        if file and file.filename != "":
 
-            recommendations = recommend(song_name)
+            file_path = os.path.join(UPLOAD_DIR, file.filename)
+            file.save(file_path)
 
-            message = (
-                f"Recommendations for: "
-                f"{request.form['song'].strip()}"
-            )
+            _, recommendations = recommend_uploaded(file_path)
 
-        else:
+            message = f"Recommendations for uploaded song: {file.filename}"
 
-            message = "Song not found in dataset!"
+        # 🎧 DATASET FLOW
+        elif song:
+
+            match, recommendations = recommend_dataset(song)
+
+            if recommendations:
+                message = f"Recommendations for: {match}"
+            else:
+                message = "Song not found in dataset!"
 
     return render_template(
-        'index.html',
+        "index.html",
         recommendations=recommendations,
         message=message
     )
 
-if __name__ == '__main__':
-
+# ---------------- RUN ----------------
+if __name__ == "__main__":
     print("=" * 60)
-    print("ALL OUTPUT FILES SAVED INSIDE OUTPUTS FOLDER")
+    print("MUSIC RECOMMENDATION SYSTEM RUNNING")
     print("=" * 60)
 
-    app.run(
-        debug=True,
-        use_reloader=False
-    )
+    app.run(debug=True, use_reloader=False)
